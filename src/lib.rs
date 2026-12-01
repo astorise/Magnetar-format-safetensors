@@ -470,6 +470,8 @@ fn dtype_to_safetensors_string(dtype: ModelDType) -> Option<&'static str> {
         | ModelDType::Iq2S
         | ModelDType::Iq3Xxs
         | ModelDType::Iq3S
+        | ModelDType::Iq1M
+        | ModelDType::Q2
         | ModelDType::Q4K
         | ModelDType::Q5K
         | ModelDType::Q6K
@@ -498,6 +500,8 @@ fn fixed_element_byte_width(dtype: ModelDType) -> Option<u64> {
         | ModelDType::Iq2S
         | ModelDType::Iq3Xxs
         | ModelDType::Iq3S
+        | ModelDType::Iq1M
+        | ModelDType::Q2
         | ModelDType::Q4K
         | ModelDType::Q5K
         | ModelDType::Q6K
