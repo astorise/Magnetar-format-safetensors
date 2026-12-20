@@ -1,4 +1,4 @@
-//! Real Safetensors file parsing, normalized into `magnetar-runtime`'s
+//! Real Safetensors file parsing, normalized into `magnetar-model`'s
 //! generic Model Artifact types ([`ModelTensorMetadata`], [`ModelDType`]).
 //! No Safetensors-specific type crosses this crate's public boundary for
 //! tensor data (`safetensors-format` capability).
@@ -32,7 +32,7 @@
 //! rejected with [`SafetensorsError::UnknownDType`]. Parsing its byte layout
 //! does not imply that a loader can execute it without block scales.
 
-use magnetar_runtime::model::{ModelDType, ModelDigest, ModelTensorMetadata};
+use magnetar_model::model::{ModelDType, ModelDigest, ModelTensorMetadata};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -383,7 +383,7 @@ pub struct TensorToSerialize<'a> {
 /// verified to catch dev-dependencies too -- see
 /// `materialize-weights-from-real-model-artifact`'s design.md), so proving
 /// a generated fixture is genuinely parseable has to happen here, on the
-/// side of the boundary allowed to depend on `magnetar-runtime`.
+/// side of the boundary allowed to depend on `magnetar-model`.
 pub fn serialize(
     tensors: &[TensorToSerialize<'_>],
     metadata: &BTreeMap<String, String>,

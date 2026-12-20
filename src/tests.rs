@@ -303,65 +303,57 @@ fn malformed_input_corpus_never_panics() {
     assert!(checked > 0, "corpus directory must not be empty");
 }
 
-/// Builds real Safetensors bytes for `magnetar-runtime`'s E2E fixture
-/// weights (`e2e_fixture_config`/`e2e_fixture_weights`, both public exactly
-/// so this crate's tests can call them). Lives here, not in
-/// `magnetar-runtime`, because generating *and proving parseable* a real
-/// fixture file needs both `serialize` and `parse` in the same test, and
-/// `magnetar-runtime` cannot depend on this crate even as a dev-dependency
-/// (`materialize-weights-from-real-model-artifact`'s design.md).
-fn build_e2e_fixture_safetensors_bytes() -> Vec<u8> {
-    let config = magnetar_runtime::e2e_fixture_config();
-    let weights = magnetar_runtime::e2e_fixture_weights(&config)
-        .expect("deterministic fixture weights build");
-
-    // Owns the raw little-endian byte buffers so `TensorToSerialize` can
-    // borrow from them; `weights` is a `BTreeMap`, so iteration order (and
-    // therefore each tensor's byte offset in the file) is already
-    // deterministic by tensor name.
-    let byte_buffers: Vec<(String, Vec<u8>)> = weights
+#[test]
+fn serialize_round_trips_f32_tensors_metadata_and_digests() {
+    let weights: Vec<(&str, Vec<u64>, Vec<f32>)> = vec![
+        ("layers.0.norm.weight", vec![4], vec![1.0, 1.05, 0.95, 1.02]),
+        (
+            "token_embedding",
+            vec![2, 3],
+            vec![0.1, -0.2, 0.3, -0.4, 0.5, -0.6],
+        ),
+    ];
+    let byte_buffers: Vec<Vec<u8>> = weights
         .iter()
-        .map(|(name, tensor)| {
-            let mut bytes = Vec::with_capacity(tensor.data.len() * 4);
-            for value in &tensor.data {
+        .map(|(_, _, data)| {
+            let mut bytes = Vec::with_capacity(data.len() * 4);
+            for value in data {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
-            (name.clone(), bytes)
+            bytes
         })
         .collect();
-
-    let tensors: Vec<TensorToSerialize<'_>> = byte_buffers
+    let tensors: Vec<TensorToSerialize<'_>> = weights
         .iter()
-        .map(|(name, bytes)| TensorToSerialize {
+        .zip(&byte_buffers)
+        .map(|((name, shape, _), bytes)| TensorToSerialize {
             name,
             dtype: ModelDType::F32,
-            shape: weights[name].shape.clone(),
+            shape: shape.clone(),
             data: bytes,
         })
         .collect();
+    let mut metadata = BTreeMap::new();
+    metadata.insert("format".to_string(), "pt".to_string());
 
-    serialize(&tensors, &BTreeMap::new())
-        .expect("fixture tensors are all F32, serialize cannot fail")
-}
+    let file_bytes = serialize(&tensors, &metadata).expect("F32 tensors serialize cleanly");
+    let artifact = parse(&file_bytes).expect("serialized Safetensors bytes parse cleanly");
 
-#[test]
-fn e2e_fixture_weights_round_trip_through_real_safetensors_bytes() {
-    let config = magnetar_runtime::e2e_fixture_config();
-    let expected_weights = magnetar_runtime::e2e_fixture_weights(&config).unwrap();
-
-    let file_bytes = build_e2e_fixture_safetensors_bytes();
-    let artifact = parse(&file_bytes).expect("generated fixture bytes parse cleanly");
-
-    assert_eq!(artifact.tensors.len(), expected_weights.len());
-    for tensor in &artifact.tensors {
+    assert_eq!(artifact.metadata, metadata);
+    assert_eq!(artifact.tensors.len(), weights.len());
+    let data_start = HEADER_LENGTH_PREFIX_BYTES
+        + usize::try_from(u64::from_le_bytes(file_bytes[..8].try_into().unwrap())).unwrap();
+    for (tensor, ((expected_name, expected_shape, expected_data), expected_bytes)) in artifact
+        .tensors
+        .iter()
+        .zip(weights.iter().zip(&byte_buffers))
+    {
+        assert_eq!(tensor.name, *expected_name);
         assert_eq!(tensor.storage_dtype, ModelDType::F32);
-        let expected = &expected_weights[&tensor.name];
-        assert_eq!(tensor.shape, expected.shape);
+        assert_eq!(tensor.shape, *expected_shape);
 
         let start = usize::try_from(tensor.offset_bytes.unwrap()).unwrap();
-        let end = usize::try_from(tensor.size_bytes.unwrap()).unwrap() + start;
-        let data_start = HEADER_LENGTH_PREFIX_BYTES
-            + usize::try_from(u64::from_le_bytes(file_bytes[..8].try_into().unwrap())).unwrap();
+        let end = start + usize::try_from(tensor.size_bytes.unwrap()).unwrap();
         let raw = &file_bytes[data_start + start..data_start + end];
         let values: Vec<f32> = raw
             .as_chunks::<4>()
@@ -369,37 +361,20 @@ fn e2e_fixture_weights_round_trip_through_real_safetensors_bytes() {
             .iter()
             .map(|chunk| f32::from_le_bytes(*chunk))
             .collect();
-        assert_eq!(values, expected.data);
-    }
-}
+        assert_eq!(values, *expected_data);
 
-/// Prints the real fixture file's bytes as a hex string on stdout, and its
-/// sha256 digest, when run with `cargo test -- --ignored --nocapture
-/// print_e2e_fixture_safetensors_bytes_for_regeneration`. Not part of the
-/// normal test run: this is the manual, one-off generation step for the
-/// checked-in `magnetar-runtime/fixtures/e2e-fixture-weights.safetensors`
-/// file (the same manual two-command pattern the real Qwen wasm Component
-/// binary fixture already uses), re-run only when
-/// `e2e_fixture_weights`/`e2e_fixture_config` change.
-#[test]
-#[ignore = "manual fixture-regeneration tool, not a real test assertion"]
-fn print_e2e_fixture_safetensors_bytes_for_regeneration() {
-    let bytes = build_e2e_fixture_safetensors_bytes();
-    let digest = {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        hasher.finalize()
-    };
-    println!(
-        "sha256:{}",
-        digest
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    );
-    for byte in &bytes {
-        print!("{byte:02x}");
+        let digest_hex = {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(expected_bytes);
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let digest = tensor.digest.as_ref().expect("F32 tensor has digest");
+        assert_eq!(digest.value, format!("sha256:{digest_hex}"));
+        digest.verify_bytes(raw).expect("digest matches raw bytes");
     }
-    println!();
 }
