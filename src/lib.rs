@@ -476,6 +476,7 @@ fn dtype_to_safetensors_string(dtype: ModelDType) -> Option<&'static str> {
         | ModelDType::Q5K
         | ModelDType::Q6K
         | ModelDType::Q4
+        | ModelDType::Q4Zp
         | ModelDType::Q8 => None,
     }
 }
@@ -506,6 +507,7 @@ fn fixed_element_byte_width(dtype: ModelDType) -> Option<u64> {
         | ModelDType::Q5K
         | ModelDType::Q6K
         | ModelDType::Q4
+        | ModelDType::Q4Zp
         | ModelDType::Q8 => None,
     }
 }
